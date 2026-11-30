@@ -26,6 +26,7 @@ class ClickHouseHookTestCase(unittest.TestCase):
         return_value = ClickHouseHook(
             clickhouse_conn_id='test-conn-id',
             database='test-database',
+            log_parameters=False,
         ).execute(
             sql=queries,
             params=[('test-param', 1)],
@@ -73,12 +74,12 @@ class ClickHouseHookTestCase(unittest.TestCase):
         with self.subTest('log'):
             self.assertListEqual(
                 [
-                    mock.call("SELECT 1 with [('test-param', 1)]"),
+                    mock.call('SELECT 1 with 1 parameters'),
                     mock.call(
                         'query_id=test-query-id elapsed=0.000s '
                         'read_rows=0 written_rows=1',
                     ),
-                    mock.call("SELECT 2 with [('test-param', 1)]"),
+                    mock.call('SELECT 2 with 1 parameters'),
                     mock.call(
                         'query_id=test-query-id elapsed=0.000s '
                         'read_rows=0 written_rows=2',
@@ -259,6 +260,46 @@ class ClickHouseHookLoggingTestCase(unittest.TestCase):
         for query, params, expected in subtests:
             with self.subTest((query, params)):
                 self.assertEqual(expected, _format_query_log(query, params))
+
+    def test_log_parameters_disabled(self):
+        test_generator = (_ for _ in range(1))
+        subtests = (
+            # params=None
+            (
+                'SELECT 1', None,
+                'SELECT 1',
+            ),
+            # params: list
+            (
+                'INSERT INTO test2 VALUES', [],
+                'INSERT INTO test2 VALUES',
+            ),
+            (
+                'INSERT INTO test3 VALUES', [3],
+                'INSERT INTO test3 VALUES with 1 parameters',
+            ),
+            # params: tuple
+            (
+                'INSERT INTO test4 VALUES', (4, 4),
+                'INSERT INTO test4 VALUES with 2 parameters',
+            ),
+            # params: dict
+            (
+                'SELECT %(param)s', {'param': 5},
+                'SELECT %(param)s with 1 parameters',
+            ),
+            # params: Generator
+            (
+                'INSERT INTO test6 VALUES', test_generator,
+                f'INSERT INTO test6 VALUES with {test_generator}',
+            ),
+        )
+        for query, params, expected in subtests:
+            with self.subTest((query, params)):
+                self.assertEqual(
+                    expected,
+                    _format_query_log(query, params, log_parameters=False),
+                )
 
     def test_query_summary(self):
         query_info = clickhouse_driver.client.QueryInfo()

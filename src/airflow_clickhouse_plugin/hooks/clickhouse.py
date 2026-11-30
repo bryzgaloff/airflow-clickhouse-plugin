@@ -48,11 +48,13 @@ class ClickHouseHook(BaseHook):
             *args,
             clickhouse_conn_id: str = default_conn_name,
             database: t.Optional[str] = None,
+            log_parameters: bool = True,
             **kwargs,
     ):
         super().__init__(*args, **kwargs)
         self._clickhouse_conn_id = clickhouse_conn_id
         self._database = database
+        self._log_parameters = log_parameters
 
     def get_conn(self) -> clickhouse_driver.Client:
         conn = self.get_connection(self._clickhouse_conn_id)
@@ -84,7 +86,11 @@ class ClickHouseHook(BaseHook):
         with _disconnecting(self.get_conn()) as conn:
             last_result = None
             for query in sql:
-                self.log.info(_format_query_log(query, params))
+                self.log.info(_format_query_log(
+                    query,
+                    params,
+                    self._log_parameters,
+                ))
                 current_query_id = query_id or str(uuid4())
                 last_result = conn.execute(
                     query,
@@ -122,8 +128,16 @@ def conn_to_kwargs(conn: Connection, database: t.Optional[str]) -> t.Dict[str, t
     return connection_kwargs
 
 
-def _format_query_log(query: str, params: ExecuteParamsT) -> str:
-    return ''.join((query, f' with {_format_params(params)}' if params else ''))
+def _format_query_log(
+        query: str,
+        params: ExecuteParamsT,
+        log_parameters: bool = True,
+) -> str:
+    if not params:
+        return query
+    if log_parameters or isinstance(params, t.Generator):
+        return f'{query} with {_format_params(params)}'
+    return f'{query} with {len(params)} parameters'
 
 
 def _format_params(params: ExecuteParamsT, limit: int = 10) -> str:
