@@ -121,6 +121,7 @@ Supported arguments:
   * `columnar` (not templated).
   * For the documentation of these arguments, refer to [`clickhouse_driver.Client.execute` API reference][ch-driver-execute-reference].
 * `database` (templated): if present, overrides `schema` of Airflow connection.
+* `log_parameters`: if `False`, values of `parameters` are not logged, only their number. Default is `True`. Note that `parameters` is a templated field: its rendered value is still stored by Airflow and shown on the Rendered Templates page.
 * Other arguments (including a required `task_id`) are inherited from Airflow [BaseOperator][airflow-base-op].
 
 Result of the _last_ query is pushed to XCom (disable using `do_xcom_push=False` argument).
@@ -136,6 +137,7 @@ To import `ClickHouseHook` use `from airflow_clickhouse_plugin.hooks.clickhouse 
 Supported kwargs of constructor (`__init__` method):
 * `clickhouse_conn_id`: Airflow connection id. Connection schema is described [below](#clickhouse-connection-schema). Default connection id is `clickhouse_default`.
 * `database`: if present, overrides `schema` of Airflow connection.
+* `log_parameters`: if `False`, values of `params` are not logged, only their number: `INSERT INTO some_ch_table VALUES with 25 parameters`. Useful when inserted rows contain sensitive data. Default is `True`.
 
 Defines `ClickHouseHook.execute` method which simply wraps [`clickhouse_driver.Client.execute`][ch-driver-execute-reference]. It has all the same arguments, except of:
 * `sql` (instead of `execute`'s `query`): query (if argument is a single `str`) or multiple queries (iterable of `str`).
