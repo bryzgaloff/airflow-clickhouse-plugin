@@ -86,6 +86,24 @@ class ClickHouseSensorTestCase(unittest.TestCase):
                 is_failure=is_failure_mock,
             ).poke(context={})
 
+    def test_on_kill(self):
+        kill_mock = self._hook_cls_mock.return_value.kill_running_query
+        subtests = (
+            (True, 1),
+            (False, 0),
+        )
+        for cancel_on_kill, expected_call_count in subtests:
+            with self.subTest(cancel_on_kill=cancel_on_kill):
+                kill_mock.reset_mock()
+                operator = ClickHouseSensor(
+                    task_id='test4',  # required by Airflow
+                    sql='SELECT 4',
+                    cancel_on_kill=cancel_on_kill,
+                )
+                operator.poke(context={})
+                operator.on_kill()
+                self.assertEqual(expected_call_count, kill_mock.call_count)
+
     def setUp(self):
         self._hook_cls_patcher = mock.patch('.'.join((
             'airflow_clickhouse_plugin.operators',
