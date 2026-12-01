@@ -1,10 +1,11 @@
 import unittest
 from unittest import mock
 
+import clickhouse_driver
 from airflow.models import Connection
 
 from airflow_clickhouse_plugin.hooks.clickhouse import ClickHouseHook, \
-    _format_query_log
+    _format_query_log, _format_query_summary
 
 
 class ClickHouseHookTestCase(unittest.TestCase):
@@ -25,6 +26,7 @@ class ClickHouseHookTestCase(unittest.TestCase):
         return_value = ClickHouseHook(
             clickhouse_conn_id='test-conn-id',
             database='test-database',
+            log_parameters=False,
         ).execute(
             sql=queries,
             params=[('test-param', 1)],
@@ -69,6 +71,23 @@ class ClickHouseHookTestCase(unittest.TestCase):
         with self.subTest('Client.disconnect'):
             client_instance_mock.disconnect.assert_called_once_with()
 
+        with self.subTest('log'):
+            self.assertListEqual(
+                [
+                    mock.call('SELECT 1 with 1 parameters'),
+                    mock.call(
+                        'query_id=test-query-id elapsed=0.000s '
+                        'read_rows=0 written_rows=1',
+                    ),
+                    mock.call('SELECT 2 with 1 parameters'),
+                    mock.call(
+                        'query_id=test-query-id elapsed=0.000s '
+                        'read_rows=0 written_rows=2',
+                    ),
+                ],
+                self._log_mock.info.mock_calls,
+            )
+
         with self.subTest('return value'):
             self.assertEqual(2, return_value)
 
@@ -76,6 +95,7 @@ class ClickHouseHookTestCase(unittest.TestCase):
         client_instance_mock = self._client_cls_mock.return_value
         client_instance_mock.execute.return_value = 'test-return-value'
         self._get_connection_mock.return_value = Connection()
+        self._uuid4_mock.return_value = 'test-uuid'
 
         return_value = ClickHouseHook().execute('SELECT 1')
 
@@ -92,7 +112,7 @@ class ClickHouseHookTestCase(unittest.TestCase):
                 params=None,
                 with_column_types=False,
                 external_tables=None,
-                query_id=None,
+                query_id='test-uuid',
                 settings=None,
                 types_check=False,
                 columnar=False,
@@ -101,19 +121,74 @@ class ClickHouseHookTestCase(unittest.TestCase):
         with self.subTest('Client.disconnect'):
             client_instance_mock.disconnect.assert_called_once_with()
 
+        with self.subTest('log'):
+            self.assertListEqual(
+                [
+                    mock.call('SELECT 1'),
+                    mock.call(
+                        'query_id=test-uuid elapsed=0.000s '
+                        'read_rows=0 written_rows=0',
+                    ),
+                ],
+                self._log_mock.info.mock_calls,
+            )
+
         with self.subTest('return value'):
             self.assertEqual('test-return-value', return_value)
+
+    def test_generated_query_ids(self):
+        queries = ['SELECT 1', 'SELECT 2']
+        query_ids = ['test-uuid-1', 'test-uuid-2']
+        client_instance_mock = self._client_cls_mock.return_value
+        self._get_connection_mock.return_value = Connection()
+        self._uuid4_mock.side_effect = query_ids
+
+        ClickHouseHook().execute(queries)
+
+        execute_calls = client_instance_mock.execute.mock_calls
+        for query, query_id, mock_call \
+                in zip(queries, query_ids, execute_calls):
+            with self.subTest(f'Client.execute {query}'):
+                self.assertEqual(query_id, mock_call.kwargs['query_id'])
+
+        with self.subTest('log'):
+            self.assertListEqual(
+                [
+                    mock.call('SELECT 1'),
+                    mock.call(
+                        'query_id=test-uuid-1 elapsed=0.000s '
+                        'read_rows=0 written_rows=0',
+                    ),
+                    mock.call('SELECT 2'),
+                    mock.call(
+                        'query_id=test-uuid-2 elapsed=0.000s '
+                        'read_rows=0 written_rows=0',
+                    ),
+                ],
+                self._log_mock.info.mock_calls,
+            )
 
     def setUp(self):
         self._client_cls_patcher = mock.patch('clickhouse_driver.Client')
         self._client_cls_mock = self._client_cls_patcher.start()
+        self._client_cls_mock.return_value.last_query = \
+            clickhouse_driver.client.QueryInfo()
         self._get_connection_patcher = \
             mock.patch.object(ClickHouseHook, 'get_connection')
         self._get_connection_mock = self._get_connection_patcher.start()
+        self._uuid4_patcher = mock.patch('.'.join((
+            'airflow_clickhouse_plugin.hooks',
+            'clickhouse.uuid4',
+        )))
+        self._uuid4_mock = self._uuid4_patcher.start()
+        self._log_patcher = mock.patch.object(ClickHouseHook, 'log')
+        self._log_mock = self._log_patcher.start()
 
     def tearDown(self):
         self._client_cls_patcher.stop()
         self._get_connection_patcher.stop()
+        self._uuid4_patcher.stop()
+        self._log_patcher.stop()
 
 
 class ClickHouseHookLoggingTestCase(unittest.TestCase):
@@ -185,6 +260,77 @@ class ClickHouseHookLoggingTestCase(unittest.TestCase):
         for query, params, expected in subtests:
             with self.subTest((query, params)):
                 self.assertEqual(expected, _format_query_log(query, params))
+
+    def test_log_parameters_disabled(self):
+        test_generator = (_ for _ in range(1))
+        subtests = (
+            # params=None
+            (
+                'SELECT 1', None,
+                'SELECT 1',
+            ),
+            # params: list
+            (
+                'INSERT INTO test2 VALUES', [],
+                'INSERT INTO test2 VALUES',
+            ),
+            (
+                'INSERT INTO test3 VALUES', [3],
+                'INSERT INTO test3 VALUES with 1 parameters',
+            ),
+            # params: tuple
+            (
+                'INSERT INTO test4 VALUES', (4, 4),
+                'INSERT INTO test4 VALUES with 2 parameters',
+            ),
+            # params: dict
+            (
+                'SELECT %(param)s', {'param': 5},
+                'SELECT %(param)s with 1 parameters',
+            ),
+            # params: Generator
+            (
+                'INSERT INTO test6 VALUES', test_generator,
+                f'INSERT INTO test6 VALUES with {test_generator}',
+            ),
+        )
+        for query, params, expected in subtests:
+            with self.subTest((query, params)):
+                self.assertEqual(
+                    expected,
+                    _format_query_log(query, params, log_parameters=False),
+                )
+
+    def test_query_summary(self):
+        query_info = clickhouse_driver.client.QueryInfo()
+        query_info.elapsed = 1.5
+        query_info.progress.rows = 3
+        query_info.progress.written_rows = 2
+        subtests = (
+            # SELECT, INSERT … SELECT, DDL: rows are reported by the server
+            (
+                [(1,)],
+                'query_id=test-query-id elapsed=1.500s '
+                'read_rows=3 written_rows=2',
+            ),
+            (
+                [],
+                'query_id=test-query-id elapsed=1.500s '
+                'read_rows=3 written_rows=2',
+            ),
+            # INSERT with params: number of inserted rows is returned
+            (
+                5,
+                'query_id=test-query-id elapsed=1.500s '
+                'read_rows=3 written_rows=5',
+            ),
+        )
+        for result, expected in subtests:
+            with self.subTest(result):
+                self.assertEqual(
+                    expected,
+                    _format_query_summary('test-query-id', query_info, result),
+                )
 
 
 if __name__ == '__main__':
