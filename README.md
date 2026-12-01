@@ -26,6 +26,7 @@ These operators are based on [mymarilyn/clickhouse-driver][ch-driver]'s `Client.
 - **SQL Templating**: SQL queries and other parameters are templated.
 - **Multiple SQL Queries**: execute run multiple SQL queries within a single `ClickHouseOperator`. The result of the last query is pushed to XCom (configurable by `do_xcom_push`).
 - **Logging**: executed queries are logged in a visually pleasing format, making it easier to track and debug. Each query is followed by its `query_id`, elapsed time and numbers of read and written rows.
+- **Query Cancellation**: when Airflow stops a task of `ClickHouseOperator` or `ClickHouseSensor`, the query it is running is killed on ClickHouse server (configurable by `cancel_on_kill`).
 - **Efficient Native ClickHouse Protocol**: Utilizes efficient _native_ ClickHouse TCP protocol, thanks to [clickhouse-driver][ch-driver-docs]. **Does not support HTTP protocol.**
 - **Custom Connection Parameters**: Supports additional ClickHouse [connection parameters][ch-driver-connection], such as various timeouts, `compression`, `secure`, through the Airflow [Connection.extra][airflow-conn-extra] property.
 
@@ -121,6 +122,7 @@ Supported arguments:
   * `columnar` (not templated).
   * For the documentation of these arguments, refer to [`clickhouse_driver.Client.execute` API reference][ch-driver-execute-reference].
 * `database` (templated): if present, overrides `schema` of Airflow connection.
+* `cancel_on_kill`: if `True` (default), the running query is killed on ClickHouse server when Airflow stops the task: on `execution_timeout` or when the task is terminated (e.g. marked as failed). If `False`, the query is left running. See `kill_running_query` method of [`ClickHouseHook`](#clickhousehook-reference) for details.
 * Other arguments (including a required `task_id`) are inherited from Airflow [BaseOperator][airflow-base-op].
 
 Result of the _last_ query is pushed to XCom (disable using `do_xcom_push=False` argument).
@@ -144,6 +146,8 @@ Defines `ClickHouseHook.execute` method which simply wraps [`clickhouse_driver.C
 `ClickHouseHook.execute` returns a result of the _last_ query.
 
 After each query the hook logs its summary: `query_id=… elapsed=0.063s read_rows=123456 written_rows=123456`. Use the `query_id` to find the query in ClickHouse `system.query_log`.
+
+`ClickHouseHook.kill_running_query` method kills the query which is being executed by `execute` of the same hook instance. It sends [`KILL QUERY`][ch-kill-query] with the `query_id` of the query using a new connection and does nothing if the query has finished or failed on server already. Operators call it from `on_kill`. If the connection points to a load balancer, `KILL QUERY` may reach another ClickHouse server: then the query is left running.
 
 Also, the hook defines `get_conn()` method which returns an underlying [`clickhouse_driver.Client`][ch-driver-client] instance.
 
@@ -443,3 +447,4 @@ Community contributors:
 [common-sql-reference]: https://airflow.apache.org/docs/apache-airflow-providers-common-sql/stable/_api/airflow/providers/common/sql/index.html
 [common-sql-examples]: https://airflow.apache.org/docs/apache-airflow-providers-common-sql/stable/operators.html
 [ch-driver-db-api]: https://clickhouse-driver.readthedocs.io/en/latest/dbapi.html
+[ch-kill-query]: https://clickhouse.com/docs/reference/statements/kill#kill-query
