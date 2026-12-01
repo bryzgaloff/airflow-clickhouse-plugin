@@ -1,6 +1,10 @@
+import time
 import unittest
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
+
+import clickhouse_driver
 
 from airflow_clickhouse_plugin.hooks.clickhouse import ClickHouseHook
 
@@ -87,8 +91,71 @@ class ClickHouseHookTestCase(unittest.TestCase):
             )
 
 
+class ClickHouseHookKillRunningQueryTestCase(unittest.TestCase):
+    def test_running_query(self):
+        query = 'SELECT max(sipHash64(number)) FROM system.numbers'
+        hook = ClickHouseHook()
+
+        def kill_running_query():
+            _wait_for_running_query(query)
+            hook.kill_running_query()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            kill_future = executor.submit(kill_running_query)
+            with self.assertRaises(clickhouse_driver.errors.ServerException) \
+                    as error_context:
+                hook.execute(
+                    query,
+                    # stops the query if it is not killed by the test
+                    settings={'max_execution_time': 30},
+                )
+            kill_future.result()
+        self.assertEqual(
+            clickhouse_driver.errors.ErrorCodes.QUERY_WAS_CANCELLED,
+            error_context.exception.code,
+        )
+
+    def test_finished_query(self):
+        hook = ClickHouseHook()
+        hook.execute('SELECT 1')
+        with mock.patch.object(hook, 'get_conn') as get_conn_mock:
+            hook.kill_running_query()
+        get_conn_mock.assert_not_called()
+
+    def test_failed_query(self):
+        hook = ClickHouseHook()
+        with self.assertRaises(clickhouse_driver.errors.ServerException):
+            hook.execute('SELECT * FROM test_kill_running_query_no_table')
+        with mock.patch.object(hook, 'get_conn') as get_conn_mock:
+            hook.kill_running_query()
+        get_conn_mock.assert_not_called()
+
+    def test_no_query_to_kill(self):
+        hook = ClickHouseHook()
+        with mock.patch.object(
+            clickhouse_driver.Client,
+            'execute',
+            side_effect=TimeoutError,
+        ):
+            with self.assertRaises(TimeoutError):
+                hook.execute('SELECT 1')
+        # server responds with "No query to kill" error
+        hook.kill_running_query()
+
+
 def _get_logged_messages(log_mock: mock.Mock) -> list:
     return [mock_call.args[0] for mock_call in log_mock.info.mock_calls]
+
+
+def _wait_for_running_query(query: str, timeout: float = 10) -> None:
+    deadline = time.monotonic() + timeout
+    while not ClickHouseHook().execute(
+        'SELECT 1 FROM system.processes WHERE query = %(query)s',
+        params={'query': query},
+    ):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f'query is not running: {query}')
+        time.sleep(0.1)
 
 
 if __name__ == '__main__':
