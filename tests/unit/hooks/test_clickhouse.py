@@ -167,6 +167,112 @@ class ClickHouseHookTestCase(unittest.TestCase):
                 self._log_mock.info.mock_calls,
             )
 
+    def test_kill_running_query(self):
+        client_instance_mock = self._client_cls_mock.return_value
+        self._get_connection_mock.return_value = Connection()
+        hook = ClickHouseHook()
+
+        def execute(query: str, **_):
+            if query == 'SELECT 1':
+                # as if on_kill is called while the query is running
+                hook.kill_running_query()
+
+        client_instance_mock.execute.side_effect = execute
+
+        hook.execute('SELECT 1', query_id='test-query-id')
+
+        with self.subTest('Client.__init__'):
+            self.assertEqual(2, self._client_cls_mock.call_count)
+
+        with self.subTest('Client.execute'):
+            self.assertEqual(2, client_instance_mock.execute.call_count)
+            client_instance_mock.execute.assert_called_with(
+                'KILL QUERY WHERE query_id = %(query_id)s',
+                params={'query_id': 'test-query-id'},
+            )
+
+        with self.subTest('Client.disconnect'):
+            self.assertEqual(2, client_instance_mock.disconnect.call_count)
+
+        with self.subTest('log'):
+            self.assertIn(
+                mock.call('Killing query_id=test-query-id'),
+                self._log_mock.info.mock_calls,
+            )
+
+    def test_kill_running_query_generated_query_ids(self):
+        client_instance_mock = self._client_cls_mock.return_value
+        self._get_connection_mock.return_value = Connection()
+        self._uuid4_mock.side_effect = ['test-uuid-1', 'test-uuid-2']
+        hook = ClickHouseHook()
+
+        def execute(query: str, **_):
+            if query == 'SELECT 2':
+                # as if on_kill is called while the query is running
+                hook.kill_running_query()
+
+        client_instance_mock.execute.side_effect = execute
+
+        hook.execute(['SELECT 1', 'SELECT 2'])
+
+        client_instance_mock.execute.assert_called_with(
+            'KILL QUERY WHERE query_id = %(query_id)s',
+            params={'query_id': 'test-uuid-2'},
+        )
+
+    def test_kill_running_query_client_error(self):
+        client_instance_mock = self._client_cls_mock.return_value
+        client_instance_mock.execute.side_effect = [TimeoutError, None]
+        self._get_connection_mock.return_value = Connection()
+        hook = ClickHouseHook()
+
+        # the query may be still running on server
+        with self.assertRaises(TimeoutError):
+            hook.execute('SELECT 1', query_id='test-query-id')
+        hook.kill_running_query()
+
+        client_instance_mock.execute.assert_called_with(
+            'KILL QUERY WHERE query_id = %(query_id)s',
+            params={'query_id': 'test-query-id'},
+        )
+
+    def test_kill_running_query_no_running_query(self):
+        client_instance_mock = self._client_cls_mock.return_value
+        self._get_connection_mock.return_value = Connection()
+        hook = ClickHouseHook()
+        with self.subTest('before execute'):
+            hook.kill_running_query()
+            self._client_cls_mock.assert_not_called()
+        with self.subTest('after execute'):
+            hook.execute('SELECT 1')
+            hook.kill_running_query()
+            self._client_cls_mock.assert_called_once()
+        with self.subTest('after server error'):
+            self._client_cls_mock.reset_mock()
+            client_instance_mock.execute.side_effect = \
+                clickhouse_driver.errors.ServerException('test', code=62)
+            with self.assertRaises(clickhouse_driver.errors.ServerException):
+                hook.execute('SELECT 2')
+            hook.kill_running_query()
+            self._client_cls_mock.assert_called_once()
+
+    def test_kill_running_query_errors(self):
+        client_instance_mock = self._client_cls_mock.return_value
+        self._get_connection_mock.return_value = Connection()
+        hook = ClickHouseHook()
+        client_instance_mock.execute.side_effect = TimeoutError
+        with self.assertRaises(TimeoutError):
+            hook.execute('SELECT 1')
+        with self.subTest('No query to kill'):
+            client_instance_mock.execute.side_effect = \
+                clickhouse_driver.errors.ServerException('test', code=785)
+            hook.kill_running_query()
+        with self.subTest('other error'):
+            client_instance_mock.execute.side_effect = \
+                clickhouse_driver.errors.ServerException('test', code=497)
+            with self.assertRaises(clickhouse_driver.errors.ServerException):
+                hook.kill_running_query()
+
     def setUp(self):
         self._client_cls_patcher = mock.patch('clickhouse_driver.Client')
         self._client_cls_mock = self._client_cls_patcher.start()

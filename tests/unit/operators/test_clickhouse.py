@@ -64,6 +64,31 @@ class ClickHouseOperatorTestCase(unittest.TestCase):
                 False,
             )
 
+    def test_on_kill(self):
+        operator = ClickHouseOperator(
+            task_id='test3',  # required by Airflow
+            sql='SELECT 3',
+        )
+        kill_mock = self._hook_cls_mock.return_value.kill_running_query
+        with self.subTest('before execute'):
+            operator.on_kill()
+            self._hook_cls_mock.assert_not_called()
+        with self.subTest('after execute'):
+            operator.execute(context={})
+            operator.on_kill()
+            kill_mock.assert_called_once_with()
+
+    def test_on_kill_disabled(self):
+        operator = ClickHouseOperator(
+            task_id='test4',  # required by Airflow
+            sql='SELECT 4',
+            cancel_on_kill=False,
+        )
+        operator.execute(context={})
+        operator.on_kill()
+        self._hook_cls_mock.return_value.kill_running_query \
+            .assert_not_called()
+
     def setUp(self):
         self._hook_cls_patcher = mock.patch('.'.join((
             'airflow_clickhouse_plugin.operators',
