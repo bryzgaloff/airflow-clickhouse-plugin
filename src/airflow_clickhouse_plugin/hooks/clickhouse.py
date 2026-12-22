@@ -40,6 +40,8 @@ class ExternalTable(t.TypedDict):
 
 
 default_conn_name = 'clickhouse_default'
+# code of server error "No query to kill", unknown to clickhouse-driver
+_NO_QUERY_TO_KILL_ERROR_CODE = 785
 
 
 class ClickHouseHook(BaseHook):
@@ -53,6 +55,7 @@ class ClickHouseHook(BaseHook):
         super().__init__(*args, **kwargs)
         self._clickhouse_conn_id = clickhouse_conn_id
         self._database = database
+        self._running_query_id: t.Optional[str] = None
 
     def get_conn(self) -> clickhouse_driver.Client:
         conn = self.get_connection(self._clickhouse_conn_id)
@@ -86,22 +89,52 @@ class ClickHouseHook(BaseHook):
             for query in sql:
                 self.log.info(_format_query_log(query, params))
                 current_query_id = query_id or str(uuid4())
-                last_result = conn.execute(
-                    query,
-                    params=params,
-                    with_column_types=with_column_types,
-                    external_tables=external_tables,
-                    query_id=current_query_id,
-                    settings=settings,
-                    types_check=types_check,
-                    columnar=columnar,
-                )
+                self._running_query_id = current_query_id
+                try:
+                    last_result = conn.execute(
+                        query,
+                        params=params,
+                        with_column_types=with_column_types,
+                        external_tables=external_tables,
+                        query_id=current_query_id,
+                        settings=settings,
+                        types_check=types_check,
+                        columnar=columnar,
+                    )
+                except clickhouse_driver.errors.ServerException:
+                    # the query has failed on server: it is not running
+                    self._running_query_id = None
+                    raise
+                # is not reset on other errors: after a client-side one
+                #   (e.g. timeout) the query may be still running on server
+                self._running_query_id = None
                 self.log.info(_format_query_summary(
                     current_query_id,
                     conn.last_query,
                     last_result,
                 ))
         return last_result
+
+    def kill_running_query(self) -> None:
+        """
+        Kills the query which is being executed by ``execute``, if any.
+
+        Sends ``KILL QUERY`` using a new connection, since the one used by
+        ``execute`` is busy with the query itself. Does nothing if the query
+        has finished or failed on server already.
+        """
+        if self._running_query_id is None:
+            return
+        self.log.info(f'Killing query_id={self._running_query_id}')
+        with _disconnecting(self.get_conn()) as conn:
+            try:
+                conn.execute(
+                    'KILL QUERY WHERE query_id = %(query_id)s',
+                    params={'query_id': self._running_query_id},
+                )
+            except clickhouse_driver.errors.ServerException as error:
+                if error.code != _NO_QUERY_TO_KILL_ERROR_CODE:
+                    raise
 
 
 def conn_to_kwargs(conn: Connection, database: t.Optional[str]) -> t.Dict[str, t.Any]:

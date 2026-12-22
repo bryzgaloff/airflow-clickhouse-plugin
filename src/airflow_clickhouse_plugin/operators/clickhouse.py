@@ -44,6 +44,8 @@ class BaseClickHouseOperator(BaseOperator):
             # arguments of ClickHouseHook.__init__
             clickhouse_conn_id: str = default_conn_name,
             database: t.Optional[str] = None,
+            # if True, the running query is killed by on_kill
+            cancel_on_kill: bool = True,
             **kwargs,
     ):
         super().__init__(*args, **kwargs)
@@ -61,12 +63,19 @@ class BaseClickHouseOperator(BaseOperator):
         self._clickhouse_conn_id = clickhouse_conn_id
         self._database = database
 
+        self._cancel_on_kill = cancel_on_kill
+        self._hook: t.Optional[ClickHouseHook] = None
+
+    def on_kill(self) -> None:
+        if self._cancel_on_kill and self._hook is not None:
+            self._hook.kill_running_query()
+
     def _hook_execute(self) -> ExecuteReturnT:
-        hook = ClickHouseHook(
+        self._hook = ClickHouseHook(
             clickhouse_conn_id=self._clickhouse_conn_id,
             database=self._database,
         )
-        return hook.execute(
+        return self._hook.execute(
             self._sql,
             self._parameters,
             self._with_column_types,
