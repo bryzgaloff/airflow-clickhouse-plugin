@@ -87,6 +87,39 @@ class ClickHouseHookTestCase(unittest.TestCase):
             )
 
 
+class ClickHouseHookLogParametersTestCase(unittest.TestCase):
+    def test_enabled(self):
+        with mock.patch.object(ClickHouseHook, 'log') as log_mock:
+            ClickHouseHook().execute(
+                'INSERT INTO test_log_parameters VALUES',
+                params=[(1,), (2,), (3,)],
+            )
+        self.assertEqual(
+            'INSERT INTO test_log_parameters VALUES with [(1,), (2,), (3,)]',
+            _get_logged_messages(log_mock)[0],
+        )
+
+    def test_disabled(self):
+        with mock.patch.object(ClickHouseHook, 'log') as log_mock:
+            ClickHouseHook(log_parameters=False).execute(
+                'INSERT INTO test_log_parameters VALUES',
+                params=[(1,), (2,), (3,)],
+            )
+        self.assertEqual(
+            'INSERT INTO test_log_parameters VALUES with 3 parameters',
+            _get_logged_messages(log_mock)[0],
+        )
+
+    def setUp(self):
+        ClickHouseHook().execute(
+            'CREATE TABLE IF NOT EXISTS test_log_parameters '
+            '(value UInt64) ENGINE = Null',
+        )
+
+    def tearDown(self):
+        ClickHouseHook().execute('DROP TABLE test_log_parameters')
+
+
 def _get_logged_messages(log_mock: mock.Mock) -> list:
     return [mock_call.args[0] for mock_call in log_mock.info.mock_calls]
 

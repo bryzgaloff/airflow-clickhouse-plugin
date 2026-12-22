@@ -44,6 +44,7 @@ class BaseClickHouseOperator(BaseOperator):
             # arguments of ClickHouseHook.__init__
             clickhouse_conn_id: str = default_conn_name,
             database: t.Optional[str] = None,
+            log_parameters: bool = True,
             **kwargs,
     ):
         super().__init__(*args, **kwargs)
@@ -60,11 +61,13 @@ class BaseClickHouseOperator(BaseOperator):
 
         self._clickhouse_conn_id = clickhouse_conn_id
         self._database = database
+        self._log_parameters = log_parameters
 
     def _hook_execute(self) -> ExecuteReturnT:
         hook = ClickHouseHook(
             clickhouse_conn_id=self._clickhouse_conn_id,
             database=self._database,
+            log_parameters=self._log_parameters,
         )
         return hook.execute(
             self._sql,

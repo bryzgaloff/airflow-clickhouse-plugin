@@ -23,6 +23,7 @@ class ClickHouseSensorTestCase(unittest.TestCase):
             columnar=True,
             clickhouse_conn_id='test-conn-id',
             database='test-database',
+            log_parameters=False,
             is_success=is_success_mock,
             is_failure=is_failure_mock,
         ).poke(context={})
@@ -30,6 +31,7 @@ class ClickHouseSensorTestCase(unittest.TestCase):
             self._hook_cls_mock.assert_called_once_with(
                 clickhouse_conn_id='test-conn-id',
                 database='test-database',
+                log_parameters=False,
             )
         with self.subTest('ClickHouseHook.execute'):
             execute_mock.assert_called_once_with(
@@ -62,6 +64,7 @@ class ClickHouseSensorTestCase(unittest.TestCase):
             self._hook_cls_mock.assert_called_once_with(
                 clickhouse_conn_id='clickhouse_default',
                 database=None,
+                log_parameters=True,
             )
         with self.subTest('ClickHouseHook.execute'):
             self._hook_cls_mock.return_value.execute.assert_called_once_with(
