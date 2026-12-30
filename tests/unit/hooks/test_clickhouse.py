@@ -2,6 +2,10 @@ import unittest
 from unittest import mock
 
 import clickhouse_driver
+try:
+    from airflow.sdk.exceptions import AirflowTaskTimeout
+except ImportError:
+    from airflow.exceptions import AirflowTaskTimeout
 from airflow.models import Connection
 
 from airflow_clickhouse_plugin.hooks.clickhouse import ClickHouseHook, \
@@ -27,6 +31,7 @@ class ClickHouseHookTestCase(unittest.TestCase):
             clickhouse_conn_id='test-conn-id',
             database='test-database',
             log_parameters=False,
+            cancel_on_connection_error=False,
         ).execute(
             sql=queries,
             params=[('test-param', 1)],
@@ -223,19 +228,25 @@ class ClickHouseHookTestCase(unittest.TestCase):
 
     def test_kill_running_query_client_error(self):
         client_instance_mock = self._client_cls_mock.return_value
-        client_instance_mock.execute.side_effect = [TimeoutError, None]
+        client_instance_mock.execute.side_effect = [AirflowTaskTimeout, None]
         self._get_connection_mock.return_value = Connection()
         hook = ClickHouseHook()
 
         # the query may be still running on server
-        with self.assertRaises(TimeoutError):
+        with self.assertRaises(AirflowTaskTimeout):
             hook.execute('SELECT 1', query_id='test-query-id')
-        hook.kill_running_query()
 
-        client_instance_mock.execute.assert_called_with(
-            'KILL QUERY WHERE query_id = %(query_id)s',
-            params={'query_id': 'test-query-id'},
-        )
+        with self.subTest('is not killed by execute'):
+            # it is up to on_kill, which Airflow calls after the timeout
+            client_instance_mock.execute.assert_called_once()
+            self._log_mock.warning.assert_not_called()
+
+        with self.subTest('kill_running_query'):
+            hook.kill_running_query()
+            client_instance_mock.execute.assert_called_with(
+                'KILL QUERY WHERE query_id = %(query_id)s',
+                params={'query_id': 'test-query-id'},
+            )
 
     def test_kill_running_query_no_running_query(self):
         client_instance_mock = self._client_cls_mock.return_value
@@ -261,8 +272,8 @@ class ClickHouseHookTestCase(unittest.TestCase):
         client_instance_mock = self._client_cls_mock.return_value
         self._get_connection_mock.return_value = Connection()
         hook = ClickHouseHook()
-        client_instance_mock.execute.side_effect = TimeoutError
-        with self.assertRaises(TimeoutError):
+        client_instance_mock.execute.side_effect = AirflowTaskTimeout
+        with self.assertRaises(AirflowTaskTimeout):
             hook.execute('SELECT 1')
         with self.subTest('No query to kill'):
             client_instance_mock.execute.side_effect = \
@@ -273,6 +284,143 @@ class ClickHouseHookTestCase(unittest.TestCase):
                 clickhouse_driver.errors.ServerException('test', code=497)
             with self.assertRaises(clickhouse_driver.errors.ServerException):
                 hook.kill_running_query()
+
+    def test_cancel_on_connection_error(self):
+        client_instance_mock = self._client_cls_mock.return_value
+        self._get_connection_mock.return_value = Connection()
+        subtests = (
+            TimeoutError('timed out'),
+            ConnectionResetError('Connection reset by peer'),
+            EOFError('Unexpected EOF while reading bytes'),
+        )
+        for error in subtests:
+            with self.subTest(type(error).__name__):
+                self._client_cls_mock.reset_mock()
+                self._log_mock.reset_mock()
+                client_instance_mock.execute.side_effect = [error, None]
+                hook = ClickHouseHook()
+
+                with self.assertRaises(type(error)) as error_context:
+                    hook.execute('SELECT 1', query_id='test-query-id')
+
+                self.assertIs(error, error_context.exception)
+                self.assertEqual(2, self._client_cls_mock.call_count)
+                self.assertEqual(2, client_instance_mock.execute.call_count)
+                client_instance_mock.execute.assert_called_with(
+                    'KILL QUERY WHERE query_id = %(query_id)s',
+                    params={'query_id': 'test-query-id'},
+                )
+                self.assertEqual(
+                    2,
+                    client_instance_mock.disconnect.call_count,
+                )
+                self._log_mock.warning.assert_called_once_with(
+                    f'query_id=test-query-id connection error: {error!r}. '
+                    'The query may be still running on server',
+                )
+                # the query is killed already
+                hook.kill_running_query()
+                self.assertEqual(2, self._client_cls_mock.call_count)
+
+    def test_cancel_on_connection_error_disabled(self):
+        client_instance_mock = self._client_cls_mock.return_value
+        client_instance_mock.execute.side_effect = [TimeoutError, None]
+        self._get_connection_mock.return_value = Connection()
+        hook = ClickHouseHook(cancel_on_connection_error=False)
+
+        with self.assertRaises(TimeoutError):
+            hook.execute('SELECT 1', query_id='test-query-id')
+
+        with self.subTest('is not killed by execute'):
+            client_instance_mock.execute.assert_called_once()
+
+        with self.subTest('log'):
+            self._log_mock.warning.assert_called_once_with(
+                'query_id=test-query-id connection error: TimeoutError(). '
+                'The query may be still running on server',
+            )
+
+        with self.subTest('kill_running_query'):
+            hook.kill_running_query()
+            client_instance_mock.execute.assert_called_with(
+                'KILL QUERY WHERE query_id = %(query_id)s',
+                params={'query_id': 'test-query-id'},
+            )
+
+    def test_cancel_on_connection_error_kill_errors(self):
+        client_instance_mock = self._client_cls_mock.return_value
+        self._get_connection_mock.return_value = Connection()
+        query_error = TimeoutError('timed out')
+        subtests = (
+            # cannot connect to kill
+            clickhouse_driver.errors.NetworkError('test'),
+            clickhouse_driver.errors.SocketTimeoutError('test'),
+            # connection is lost again
+            TimeoutError('test'),
+            EOFError('test'),
+            # server refuses to kill
+            clickhouse_driver.errors.ServerException('test', code=497),
+        )
+        for kill_error in subtests:
+            with self.subTest(type(kill_error).__name__):
+                self._log_mock.reset_mock()
+                client_instance_mock.execute.side_effect = \
+                    [query_error, kill_error, None]
+                hook = ClickHouseHook()
+
+                with self.assertRaises(TimeoutError) as error_context:
+                    hook.execute('SELECT 1', query_id='test-query-id')
+
+                self.assertIs(query_error, error_context.exception)
+                self._log_mock.warning.assert_called_with(
+                    f'Failed to kill query_id=test-query-id: {kill_error!r}',
+                )
+                # the query may be still running on server
+                hook.kill_running_query()
+                client_instance_mock.execute.assert_called_with(
+                    'KILL QUERY WHERE query_id = %(query_id)s',
+                    params={'query_id': 'test-query-id'},
+                )
+
+    def test_cancel_on_connection_error_no_query_to_kill(self):
+        client_instance_mock = self._client_cls_mock.return_value
+        client_instance_mock.execute.side_effect = [
+            TimeoutError,
+            clickhouse_driver.errors.ServerException('test', code=785),
+        ]
+        self._get_connection_mock.return_value = Connection()
+        hook = ClickHouseHook()
+
+        with self.assertRaises(TimeoutError):
+            hook.execute('SELECT 1')
+
+        self._log_mock.warning.assert_called_once()
+        hook.kill_running_query()
+        self.assertEqual(2, self._client_cls_mock.call_count)
+
+    def test_cancel_on_connection_error_other_errors(self):
+        client_instance_mock = self._client_cls_mock.return_value
+        self._get_connection_mock.return_value = Connection()
+        subtests = (
+            # failed on server: the query is not running
+            clickhouse_driver.errors.ServerException('test', code=62),
+            # failed to connect: the query has not started
+            clickhouse_driver.errors.NetworkError('test'),
+            clickhouse_driver.errors.SocketTimeoutError('test'),
+            # stopped by Airflow: it is up to on_kill and cancel_on_kill
+            AirflowTaskTimeout('test'),
+            KeyboardInterrupt('test'),
+        )
+        for error in subtests:
+            with self.subTest(type(error).__name__):
+                client_instance_mock.execute.reset_mock()
+                client_instance_mock.execute.side_effect = error
+
+                with self.assertRaises(type(error)):
+                    ClickHouseHook().execute('SELECT 1')
+
+                client_instance_mock.execute.assert_called_once()
+                self._log_mock.warning.assert_not_called()
 
     def setUp(self):
         self._client_cls_patcher = mock.patch('clickhouse_driver.Client')
