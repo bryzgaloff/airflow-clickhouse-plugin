@@ -26,7 +26,7 @@ These operators are based on [mymarilyn/clickhouse-driver][ch-driver]'s `Client.
 - **SQL Templating**: SQL queries and other parameters are templated.
 - **Multiple SQL Queries**: execute run multiple SQL queries within a single `ClickHouseOperator`. The result of the last query is pushed to XCom (configurable by `do_xcom_push`).
 - **Logging**: executed queries are logged in a visually pleasing format, making it easier to track and debug. Each query is followed by its `query_id`, elapsed time and numbers of read and written rows.
-- **Query Cancellation**: when Airflow stops a task of `ClickHouseOperator` or `ClickHouseSensor`, the query it is running is killed on ClickHouse server (configurable by `cancel_on_kill`).
+- **Query Cancellation**: when Airflow stops a task of `ClickHouseOperator` or `ClickHouseSensor`, the query it is running is killed on ClickHouse server (configurable by `cancel_on_kill`). The same happens when the connection is lost while the query is running, e.g. on a read timeout (configurable by `cancel_on_connection_error`).
 - **Efficient Native ClickHouse Protocol**: Utilizes efficient _native_ ClickHouse TCP protocol, thanks to [clickhouse-driver][ch-driver-docs]. **Does not support HTTP protocol.**
 - **Custom Connection Parameters**: Supports additional ClickHouse [connection parameters][ch-driver-connection], such as various timeouts, `compression`, `secure`, through the Airflow [Connection.extra][airflow-conn-extra] property.
 
@@ -123,6 +123,7 @@ Supported arguments:
   * For the documentation of these arguments, refer to [`clickhouse_driver.Client.execute` API reference][ch-driver-execute-reference].
 * `database` (templated): if present, overrides `schema` of Airflow connection.
 * `log_parameters`: if `False`, values of `parameters` are not logged, only their number. Default is `True`. Note that `parameters` is a templated field: its rendered value is still stored by Airflow and shown on the Rendered Templates page.
+* `cancel_on_connection_error`: if `True` (default), the running query is killed on ClickHouse server when the connection is lost, e.g. on a read timeout. If `False`, the query is left running. See [`ClickHouseHook`](#clickhousehook-reference) for details.
 * `cancel_on_kill`: if `True` (default), the running query is killed on ClickHouse server when Airflow stops the task: on `execution_timeout` or when the task is terminated (e.g. marked as failed). If `False`, the query is left running. See `kill_running_query` method of [`ClickHouseHook`](#clickhousehook-reference) for details.
 * Other arguments (including a required `task_id`) are inherited from Airflow [BaseOperator][airflow-base-op].
 
@@ -140,6 +141,7 @@ Supported kwargs of constructor (`__init__` method):
 * `clickhouse_conn_id`: Airflow connection id. Connection schema is described [below](#clickhouse-connection-schema). Default connection id is `clickhouse_default`.
 * `database`: if present, overrides `schema` of Airflow connection.
 * `log_parameters`: if `False`, values of `params` are not logged, only their number: `INSERT INTO some_ch_table VALUES with 25 parameters`. Useful when inserted rows contain sensitive data. Default is `True`.
+* `cancel_on_connection_error`: if `True` (default), `execute` kills the query when the connection is lost while the query is running: on a read timeout (`send_receive_timeout` of [connection parameters][ch-driver-connection], 300 seconds by default), a connection reset or an unexpected end of stream. ClickHouse server may not notice such a loss and keep the query running, so that an `INSERT … SELECT` of a failed task still writes its rows. The error is raised after the kill anyway. If `False`, the query is left running. Note that the kill only shortens the time the query runs unattended: to limit it on server side, pass `max_execution_time` in `settings`.
 
 Defines `ClickHouseHook.execute` method which simply wraps [`clickhouse_driver.Client.execute`][ch-driver-execute-reference]. It has all the same arguments, except of:
 * `sql` (instead of `execute`'s `query`): query (if argument is a single `str`) or multiple queries (iterable of `str`).
@@ -149,7 +151,7 @@ Defines `ClickHouseHook.execute` method which simply wraps [`clickhouse_driver.C
 
 After each query the hook logs its summary: `query_id=… elapsed=0.063s read_rows=123456 written_rows=123456`. Use the `query_id` to find the query in ClickHouse `system.query_log`.
 
-`ClickHouseHook.kill_running_query` method kills the query which is being executed by `execute` of the same hook instance. It sends [`KILL QUERY`][ch-kill-query] with the `query_id` of the query using a new connection and does nothing if the query has finished or failed on server already. Operators call it from `on_kill`. If the connection points to a load balancer, `KILL QUERY` may reach another ClickHouse server: then the query is left running.
+`ClickHouseHook.kill_running_query` method kills the query which is being executed by `execute` of the same hook instance. It sends [`KILL QUERY`][ch-kill-query] with the `query_id` of the query using a new connection and does nothing if the query has finished or failed on server already. Operators call it from `on_kill`, and `execute` calls it after a connection error. If the connection points to a load balancer, `KILL QUERY` may reach another ClickHouse server: then the query is left running.
 
 Also, the hook defines `get_conn()` method which returns an underlying [`clickhouse_driver.Client`][ch-driver-client] instance.
 
