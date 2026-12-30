@@ -20,12 +20,14 @@ class ClickHouseOperatorTestCase(unittest.TestCase):
             clickhouse_conn_id='test-conn-id',
             database='test-database',
             log_parameters=False,
+            cancel_on_connection_error=False,
         ).execute(context={})
         with self.subTest('ClickHouseHook.__init__'):
             self._hook_cls_mock.assert_called_once_with(
                 clickhouse_conn_id='test-conn-id',
                 database='test-database',
                 log_parameters=False,
+                cancel_on_connection_error=False,
             )
         with self.subTest('ClickHouseHook.execute'):
             self._hook_cls_mock.return_value.execute.assert_called_once_with(
@@ -54,6 +56,7 @@ class ClickHouseOperatorTestCase(unittest.TestCase):
                 clickhouse_conn_id='clickhouse_default',
                 database=None,
                 log_parameters=True,
+                cancel_on_connection_error=True,
             )
         with self.subTest('ClickHouseHook.execute'):
             self._hook_cls_mock.return_value.execute.assert_called_once_with(

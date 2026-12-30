@@ -45,6 +45,7 @@ class BaseClickHouseOperator(BaseOperator):
             clickhouse_conn_id: str = default_conn_name,
             database: t.Optional[str] = None,
             log_parameters: bool = True,
+            cancel_on_connection_error: bool = True,
             # if True, the running query is killed by on_kill
             cancel_on_kill: bool = True,
             **kwargs,
@@ -64,6 +65,7 @@ class BaseClickHouseOperator(BaseOperator):
         self._clickhouse_conn_id = clickhouse_conn_id
         self._database = database
         self._log_parameters = log_parameters
+        self._cancel_on_connection_error = cancel_on_connection_error
 
         self._cancel_on_kill = cancel_on_kill
         self._hook: t.Optional[ClickHouseHook] = None
@@ -77,6 +79,7 @@ class BaseClickHouseOperator(BaseOperator):
             clickhouse_conn_id=self._clickhouse_conn_id,
             database=self._database,
             log_parameters=self._log_parameters,
+            cancel_on_connection_error=self._cancel_on_connection_error,
         )
         return self._hook.execute(
             self._sql,
