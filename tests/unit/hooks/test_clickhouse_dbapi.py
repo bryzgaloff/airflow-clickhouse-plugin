@@ -56,8 +56,17 @@ class ClickHouseDbApiHookTestCase(unittest.TestCase):
         self.assertEqual(database_info.authority, '11.22.33.44:9001')
 
     def test_get_openlineage_default_schema(self):
-        self.assertEqual(ClickHouseDbApiHook().get_openlineage_default_schema(), 'default')
-        self.assertEqual(ClickHouseDbApiHook(schema='mydb').get_openlineage_default_schema(), 'mydb')
+        for connection_kwargs, hook_kwargs, expected in (
+            ({}, {}, 'default'),
+            ({}, {'schema': 'hook-db'}, 'hook-db'),
+            ({'schema': 'conn-db'}, {}, 'conn-db'),
+            ({'schema': 'conn-db'}, {'schema': 'hook-db'}, 'hook-db'),
+            ({'extra': '{"database": "extra-db"}'}, {}, 'extra-db'),
+        ):
+            with self.subTest(connection=connection_kwargs, hook=hook_kwargs):
+                self._get_connection_mock.return_value = Connection(**connection_kwargs)
+                hook = ClickHouseDbApiHook(**hook_kwargs)
+                self.assertEqual(hook.get_openlineage_default_schema(), expected)
 
     def setUp(self) -> None:
         self._get_connection_patcher = \
