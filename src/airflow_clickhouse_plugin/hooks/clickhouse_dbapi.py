@@ -32,4 +32,7 @@ class ClickHouseDbApiHook(DbApiHook):
         return DatabaseInfo(scheme="clickhouse", authority=authority)
 
     def get_openlineage_default_schema(self):
-        return self._schema or "default"
+        # the same database as get_conn connects to
+        airflow_conn = self.get_connection(self.clickhouse_conn_id)
+        connection_kwargs = conn_to_kwargs(airflow_conn, self._schema)
+        return connection_kwargs.get('database') or 'default'
